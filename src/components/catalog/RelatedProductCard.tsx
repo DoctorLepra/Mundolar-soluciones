@@ -31,7 +31,7 @@ const roundIvaPrice = (price: number) => {
   const rem = rounded % 1000;
   if (rem === 0) return rounded;
   if (rem <= 500) return Math.floor(rounded / 1000) * 1000 + 500;
-  return Math.ceil(rounded / 1000) * 1000;
+  return Math.floor(rounded / 1000) * 1000 + 900;
 };
 
 export default function RelatedProductCard({ product }: Props) {

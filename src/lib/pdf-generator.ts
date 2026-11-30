@@ -51,6 +51,14 @@ const getBase64ImageFromUrl = async (url: string): Promise<string | null> => {
   });
 };
 
+const normalizePdfText = (raw: string): string => {
+  return raw
+    .replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\t]+/g, ' ')
+    .replace(/PORT[AÁ]TIL(?=[A-ZÁÉÍÓÚ])/gi, (m) => `${m} `)
+    .replace(/,([A-Za-zÁÉÍÓÚáéíóúÑñ])/g, ', $1')
+    .replace(/ {2,}/g, ' ');
+};
+
 /**
  * Parses text with **bold** markers and draws it on the PDF
  * with mixed bold/normal styles. Supports multi-line text.
@@ -72,8 +80,9 @@ const drawFormattedText = (
 ): number => {
   const bodyFontSize = normalFontSize ?? fontSize;
   const bodyLineHeight = normalLineHeight ?? lineHeight;
+  const normalizedText = normalizePdfText(text);
   // Split text into lines first
-  const lines = text.split('\n');
+  const lines = normalizedText.split('\n');
   let currentY = y;
 
   for (const line of lines) {
@@ -225,7 +234,7 @@ export const generateQuotePDF = async ({ quote, items, advisor, customDescriptio
   const persona = (clientObj?.contact_person || '').trim();
   const empresa = (clientObj?.full_name || clientObj?.company_name || clientObj?.company || '').trim();
 
-  let currentInfoY = dateY + 8;
+  let currentInfoY = dateY + 11.5; // ~8 mm visual separation below date
   doc.setTextColor(textDark[0], textDark[1], textDark[2]);
   doc.setFontSize(baseFontSize);
 
@@ -256,15 +265,15 @@ export const generateQuotePDF = async ({ quote, items, advisor, customDescriptio
   const titleWidth = doc.getTextWidth(titleText);
   doc.text(titleText, pageWidth - marginX - titleWidth, titleY);
 
-  // 4. Intro Text
-  const introY = titleY + 7;
+  // 4. Intro Text (~8 mm below title)
+  const introY = titleY + 11;
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(baseFontSize);
   doc.setTextColor(textDark[0], textDark[1], textDark[2]);
   const introText = "De acuerdo a solicitud nos permitimos enviar propuesta comercial, siendo todo un gusto colocar nuestra compañía a su servicio.";
   const splitIntro = doc.splitTextToSize(introText, contentWidth);
   doc.text(splitIntro, marginX, introY);
-  const tableStartY = introY + (splitIntro.length * 3.5) + 3;
+  const tableStartY = introY + ((splitIntro.length - 1) * 3.5) + 3.5; // ~3 mm below intro text
 
   // 5. Product Table
   const tableData = await Promise.all(items.map(async (item: any, itemIndex: number) => {
@@ -434,7 +443,7 @@ export const generateQuotePDF = async ({ quote, items, advisor, customDescriptio
   ];
 
   if (discountPercentage > 0) {
-    totalsBody.push(['Descuento', `-$ ${formatCurrency(discountAmount)}`]);
+    totalsBody.push([`Descuento ${discountPercentage}%`, `-$ ${formatCurrency(discountAmount)}`]);
   }
 
   totalsBody.push(['IVA 19 %', `$ ${formatCurrency(iva)}`]);
@@ -459,7 +468,7 @@ export const generateQuotePDF = async ({ quote, items, advisor, customDescriptio
   const maxContentY = pageHeight - 25;
   const newPageStartY = newPageTopY;
   const agreementLineHeight = 3.3;
-  let currentY = totalsFinalY + 7;
+  let currentY = totalsFinalY + 8;
   if (currentY + 10 > maxContentY) {
     doc.addPage();
     addPageDecorations(doc);

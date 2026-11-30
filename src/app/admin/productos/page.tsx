@@ -168,10 +168,11 @@ export default function AdminProductsPage() {
   const [itemsPerPage, setItemsPerPage] = useState(8);
 
   const roundIvaPrice = (price: number): number => {
-    const remainder = price % 1000;
-    if (remainder === 0) return price;
-    if (remainder <= 500) return Math.floor(price / 1000) * 1000 + 500;
-    return Math.ceil(price / 1000) * 1000;
+    const roundedBase = Math.round(price);
+    const remainder = roundedBase % 1000;
+    if (remainder === 0) return roundedBase;
+    if (remainder <= 500) return Math.floor(roundedBase / 1000) * 1000 + 500;
+    return Math.floor(roundedBase / 1000) * 1000 + 900;
   };
 
   useEffect(() => {
@@ -247,12 +248,29 @@ export default function AdminProductsPage() {
   const fetchTRM = async () => {
     setLoadingTrm(true);
     try {
-      // DolarApi.com - Tasa Representativa del Mercado
-      const response = await fetch('https://co.dolarapi.com/v1/cotizaciones/usd');
-      const data = await response.json();
-      if (data && data.compra) {
-        setTrm(data.compra);
-        return data.compra;
+      // DolarApi.com - Tasa Representativa del Mercado (TRM Oficial)
+      let rawTrm: number | null = null;
+      try {
+        const trmRes = await fetch('https://co.dolarapi.com/v1/trm');
+        const trmData = await trmRes.json();
+        if (trmData && typeof trmData.valor === 'number') {
+          rawTrm = trmData.valor;
+        }
+      } catch {
+        // Fallback a cotizaciones/usd
+      }
+      if (!rawTrm) {
+        const response = await fetch('https://co.dolarapi.com/v1/cotizaciones/usd');
+        const data = await response.json();
+        if (data && (data.venta || data.compra)) {
+          rawTrm = data.venta || data.compra;
+        }
+      }
+      if (rawTrm) {
+        // Aproximar a la decena más cercana (ej. 3269.88 -> 3270)
+        const roundedTrm = Math.round(rawTrm / 10) * 10;
+        setTrm(roundedTrm);
+        return roundedTrm;
       }
       return null;
     } catch (err) {
@@ -264,15 +282,19 @@ export default function AdminProductsPage() {
   };
 
   const handleSyncTRM = async (currentProducts: Product[]) => {
-    const today = new Date().toISOString().split('T')[0];
-    const productsToSync = currentProducts.filter(p => 
-      p.price_usd && p.price_usd > 0 && (!p.last_trm_sync || p.last_trm_sync.split('T')[0] !== today)
-    );
-
-    if (productsToSync.length === 0) return;
-
     const currentTrm = await fetchTRM();
     if (!currentTrm) return;
+
+    const today = new Date().toISOString().split('T')[0];
+    const productsToSync = currentProducts.filter(p => {
+      if (!p.price_usd || p.price_usd <= 0) return false;
+      const expectedCost = Math.round(p.price_usd * currentTrm);
+      const notSyncedToday = !p.last_trm_sync || p.last_trm_sync.split('T')[0] !== today;
+      const costDiffers = p.cost !== expectedCost;
+      return notSyncedToday || costDiffers;
+    });
+
+    if (productsToSync.length === 0) return;
 
     console.log(`Sincronizando ${productsToSync.length} productos con TRM: ${currentTrm}`);
 

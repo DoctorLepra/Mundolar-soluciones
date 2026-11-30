@@ -58,13 +58,20 @@ export const formatTaskId = (
 /**
  * Rounds a price according to Mundolar's business logic for IVA-included prices:
  * - If remainder is 0, return as is.
- * - If remainder <= 500, round to the nearest 500.
- * - Otherwise, round up to the nearest 1000.
+ * - If remainder <= 500, round to 500.
+ * - Otherwise (remainder > 500), round to 900.
  */
 export const roundIvaPrice = (price: number): number => {
   const roundedBase = Math.round(price);
   const remainder = roundedBase % 1000;
   if (remainder === 0) return roundedBase;
   if (remainder <= 500) return Math.floor(roundedBase / 1000) * 1000 + 500;
-  return Math.ceil(roundedBase / 1000) * 1000;
+  return Math.floor(roundedBase / 1000) * 1000 + 900;
+};
+
+/**
+ * Rounds the USD TRM exchange rate to the nearest 10 (e.g. 3269.88 -> 3270).
+ */
+export const roundTrm = (value: number): number => {
+  return Math.round(value / 10) * 10;
 };

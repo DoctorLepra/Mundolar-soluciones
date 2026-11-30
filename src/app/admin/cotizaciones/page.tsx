@@ -7,7 +7,7 @@ import RoleGuard from '@/components/admin/RoleGuard';
 import { useSearchParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { notifyAdmins } from '@/lib/notifications';
-import { formatCurrency, formatQuoteId } from '@/lib/utils';
+import { formatCurrency, formatQuoteId, roundIvaPrice } from '@/lib/utils';
 import * as XLSX from 'xlsx';
 import AdminActionFooter from '@/components/admin/AdminActionFooter';
 import { Plus } from 'lucide-react';
@@ -31,6 +31,9 @@ interface Product {
   name: string;
   sku: string;
   price: number;
+  price_usd?: number | null;
+  profit_percentage?: number | null;
+  cost?: number | null;
   image_urls: string | null;
   stock_quantity: number;
   product_type?: string;
@@ -100,6 +103,22 @@ const DEFAULT_CONDITIONS = {
 
 const DEFAULT_NOTE = `Los equipos, accesorios, repuestos son cotizados de acuerdo a las fichas técnicas y/o recomendaciones brindadas por parte del cliente, por favor revisar las especificaciones técnicas (datasheet) de cada modelo de equipo mencionado antes de adquirirlas, es libertad y responsabilidad propia del mismo.`;
 
+const getDefaultValidUntil = (businessDays: number = 3): string => {
+  const date = new Date();
+  let added = 0;
+  while (added < businessDays) {
+    date.setDate(date.getDate() + 1);
+    const day = date.getDay();
+    if (day !== 0 && day !== 6) {
+      added++;
+    }
+  }
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+};
+
 function AdminQuotesPageContent() {
   const [quotes, setQuotes] = useState<Quote[]>([]);
   const [loading, setLoading] = useState(true);
@@ -167,6 +186,43 @@ function AdminQuotesPageContent() {
   });
 
   const [currentUserProfile, setCurrentUserProfile] = useState<UserProfile | null>(null);
+  const [trm, setTrm] = useState<number | null>(null);
+  const [loadingTrm, setLoadingTrm] = useState(false);
+  const [isRenewingTrm, setIsRenewingTrm] = useState(false);
+
+  const fetchTRM = async (): Promise<number | null> => {
+    setLoadingTrm(true);
+    try {
+      let rawTrm: number | null = null;
+      try {
+        const trmRes = await fetch('https://co.dolarapi.com/v1/trm');
+        const trmData = await trmRes.json();
+        if (trmData && typeof trmData.valor === 'number') {
+          rawTrm = trmData.valor;
+        }
+      } catch {
+        // Fallback
+      }
+      if (!rawTrm) {
+        const response = await fetch('https://co.dolarapi.com/v1/cotizaciones/usd');
+        const data = await response.json();
+        if (data && (data.venta || data.compra)) {
+          rawTrm = data.venta || data.compra;
+        }
+      }
+      if (rawTrm) {
+        const roundedTrm = Math.round(rawTrm / 10) * 10;
+        setTrm(roundedTrm);
+        return roundedTrm;
+      }
+      return null;
+    } catch (err) {
+      console.error('Error fetching TRM:', err);
+      return null;
+    } finally {
+      setLoadingTrm(false);
+    }
+  };
 
   const searchParams = useSearchParams();
   const quoteIdFromUrl = searchParams.get('id');
@@ -174,6 +230,7 @@ function AdminQuotesPageContent() {
   useEffect(() => {
     fetchQuotes();
     fetchUserProfile();
+    fetchTRM();
     if (quoteIdFromUrl) {
       setSelectedQuoteId(quoteIdFromUrl);
     }
@@ -632,9 +689,9 @@ function AdminQuotesPageContent() {
     setSelectedClient(null);
     setSelectedProducts([]);
     setQuoteForm({ 
-      observations: '', 
+      observations: DEFAULT_NOTE, 
       discount_percentage: '0', 
-      valid_until: '',
+      valid_until: getDefaultValidUntil(3),
       conditions: {
         venta: { enabled: false, text: DEFAULT_CONDITIONS.venta },
         alquiler: { enabled: false, text: DEFAULT_CONDITIONS.alquiler },
@@ -644,6 +701,123 @@ function AdminQuotesPageContent() {
     setClientSearchTerm('');
     setProductSearchTerm('');
     setIsCreateModalOpen(true);
+  };
+
+  const computeUpdatedProductUnitPrice = (prod: Product, currentTrm: number | null, isRental?: boolean): number => {
+    if (isRental && prod.rental_price) {
+      return prod.rental_price;
+    }
+    if (prod.price_usd && prod.price_usd > 0 && currentTrm) {
+      const newCost = Math.round(prod.price_usd * currentTrm);
+      const profitPct = prod.profit_percentage || 0;
+      const ventaSugerida = newCost * (1 + profitPct / 100);
+      const finalRounded = roundIvaPrice(Math.round(ventaSugerida * 1.19));
+      return Math.round(finalRounded / 1.19);
+    }
+    return prod.price;
+  };
+
+  const handleUpdateModalPricesWithTrm = async () => {
+    setIsRenewingTrm(true);
+    try {
+      const currentTrm = trm || (await fetchTRM());
+      if (!currentTrm) {
+        alert('No se pudo obtener la TRM actual.');
+        return;
+      }
+      const prodIds = selectedProducts.map(p => p.product.id);
+      const { data: freshProducts } = await supabase
+        .from('products')
+        .select('*')
+        .in('id', prodIds);
+
+      setSelectedProducts(prev =>
+        prev.map(item => {
+          const freshProd = freshProducts?.find(fp => fp.id === item.product.id) || item.product;
+          const updatedUnitPrice = computeUpdatedProductUnitPrice(freshProd, currentTrm, item.is_rental);
+          return {
+            ...item,
+            product: freshProd,
+            unit_price: updatedUnitPrice,
+          };
+        })
+      );
+      setQuoteForm(prev => ({
+        ...prev,
+        valid_until: getDefaultValidUntil(3),
+      }));
+      alert(`Precios y vigencia (3 días hábiles) actualizados con el dólar de hoy ($${formatCurrency(currentTrm)}).`);
+    } catch (err) {
+      console.error('Error updating quote prices with TRM:', err);
+      alert('Hubo un error al actualizar los precios con la TRM.');
+    } finally {
+      setIsRenewingTrm(false);
+    }
+  };
+
+  const handleRenewQuoteFromSidebar = async (quoteId: string) => {
+    setIsRenewingTrm(true);
+    try {
+      const currentTrm = trm || (await fetchTRM());
+      if (!currentTrm) {
+        alert('No se pudo obtener la TRM actual.');
+        return;
+      }
+      const quote = quotes.find(q => q.id === quoteId);
+      if (!quote || selectedQuoteItems.length === 0) return;
+
+      const prodIds = selectedQuoteItems.map(item => item.products?.id).filter(Boolean);
+      const { data: freshProducts } = await supabase
+        .from('products')
+        .select('*')
+        .in('id', prodIds);
+
+      const updatedItems = selectedQuoteItems.map(item => {
+        const freshProd = freshProducts?.find(fp => fp.id === item.products?.id) || item.products;
+        const newUnitPrice = computeUpdatedProductUnitPrice(freshProd, currentTrm, item.is_rental);
+        const multiplier = item.is_rental && item.rental_days ? item.rental_days : 1;
+        return {
+          quote_id: quoteId,
+          product_id: freshProd.id,
+          quantity: item.quantity,
+          unit_price: newUnitPrice,
+          total_price: newUnitPrice * item.quantity * multiplier,
+          is_rental: item.is_rental || false,
+          rental_days: item.is_rental ? (item.rental_days || 1) : null,
+        };
+      });
+
+      const newSubtotal = updatedItems.reduce((sum, i) => sum + i.total_price, 0);
+      const discount = (newSubtotal * (quote.discount_percentage || 0)) / 100;
+      const newTotal = newSubtotal - discount;
+      const newValidUntil = getDefaultValidUntil(3);
+
+      const { error: delErr } = await supabase.from('quote_items').delete().eq('quote_id', quoteId);
+      if (delErr) throw delErr;
+
+      const { error: insErr } = await supabase.from('quote_items').insert(updatedItems);
+      if (insErr) throw insErr;
+
+      const { error: updErr } = await supabase
+        .from('quotes')
+        .update({
+          subtotal: newSubtotal,
+          total_amount: newTotal,
+          status: 'Renovada',
+          valid_until: newValidUntil,
+        })
+        .eq('id', quoteId);
+      if (updErr) throw updErr;
+
+      await fetchQuotes();
+      await fetchQuoteItems(quoteId);
+      alert(`Cotización renovada con el dólar de hoy ($${formatCurrency(currentTrm)}) y vigencia a 3 días hábiles.`);
+    } catch (err: any) {
+      console.error('Error renewing quote with TRM:', err);
+      alert('Error al renovar la cotización: ' + (err?.message || ''));
+    } finally {
+      setIsRenewingTrm(false);
+    }
   };
 
   const handleEditQuote = (quote: Quote) => {
@@ -839,14 +1013,24 @@ function AdminQuotesPageContent() {
           <h2 className="text-2xl font-black text-slate-900 font-display tracking-tight">Cotizaciones</h2>
           <p className="text-slate-500 text-sm font-medium">Genera y administra presupuestos para clientes.</p>
         </div>
-        <div className="hidden lg:flex">
-          <button 
-            onClick={handleOpenCreateModal}
-            className="flex items-center justify-center gap-2 bg-primary text-white px-5 py-2.5 rounded-xl font-bold text-sm transition-all shadow-sm active:scale-95 hover:bg-primary-dark shadow-primary/20"
-          >
-            <span className="material-symbols-outlined text-[20px]">add</span>
-            Crear Cotización
-          </button>
+        <div className="flex items-center gap-3">
+          {(trm || loadingTrm) && (
+            <div className="flex items-center gap-2 px-4 py-2 bg-emerald-50 border border-emerald-100 rounded-2xl text-emerald-700" title="USD TRM Aproximada">
+              <span className="material-symbols-outlined text-[18px]">currency_exchange</span>
+              <span className="text-xs font-black font-display tracking-tight">
+                {loadingTrm ? '...' : `USD: $${formatCurrency(trm!)}`}
+              </span>
+            </div>
+          )}
+          <div className="hidden lg:flex">
+            <button 
+              onClick={handleOpenCreateModal}
+              className="flex items-center justify-center gap-2 bg-primary text-white px-5 py-2.5 rounded-xl font-bold text-sm transition-all shadow-sm active:scale-95 hover:bg-primary-dark shadow-primary/20"
+            >
+              <span className="material-symbols-outlined text-[20px]">add</span>
+              Crear Cotización
+            </button>
+          </div>
         </div>
       </header>
 
@@ -1363,6 +1547,19 @@ function AdminQuotesPageContent() {
                             >
                               <span className="material-symbols-outlined text-[20px]">edit</span>
                             </button>
+                            {selectedQuoteItems.some(item => Number(item.products?.price_usd) > 0) && (
+                              <button
+                                onClick={() => handleRenewQuoteFromSidebar(selectedQuoteId)}
+                                disabled={isRenewingTrm}
+                                className="col-span-2 w-full flex items-center justify-center gap-2 px-3 py-3 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-700 rounded-xl text-xs font-bold transition-all shadow-sm font-display disabled:opacity-50"
+                                title="Recalcula los precios de productos en USD con la TRM actual y renueva la vigencia por 3 días hábiles"
+                              >
+                                <span className="material-symbols-outlined text-[18px]">currency_exchange</span>
+                                {isRenewingTrm
+                                  ? 'Actualizando con dólar...'
+                                  : `Renovar con dólar hoy${trm ? ` ($${formatCurrency(trm)})` : ''}`}
+                              </button>
+                            )}
                             <button 
                               onClick={() => window.location.href = `/admin/pedidos?create=true&fromQuote=${selectedQuoteId}`}
                               className="col-span-2 w-full flex items-center justify-center gap-2 px-3 py-3.5 bg-primary hover:bg-primary-dark text-white rounded-xl text-sm font-bold transition-all shadow-lg shadow-primary/20 font-display mt-2"
@@ -1498,18 +1695,34 @@ function AdminQuotesPageContent() {
 
               {/* PRODUCTS SECTION */}
               <div className="space-y-4">
-                <div className="flex justify-between items-center">
+                <div className="flex flex-wrap justify-between items-center gap-2">
                   <h3 className="text-lg font-bold text-slate-900 font-display uppercase tracking-wider text-xs">Productos y Equipos</h3>
-                  <button
-                    onClick={() => {
-                      fetchProducts();
-                      setIsProductSearchModalOpen(true);
-                    }}
-                    className="bg-primary hover:bg-primary-dark text-white px-4 py-2 rounded-xl font-bold text-xs transition-all shadow-lg shadow-primary/20 flex items-center gap-1.5"
-                  >
-                    <span className="material-symbols-outlined text-[18px]">add</span>
-                    Agregar Productos
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {isEditMode && selectedProducts.some(item => Number(item.product?.price_usd) > 0) && (
+                      <button
+                        type="button"
+                        onClick={handleUpdateModalPricesWithTrm}
+                        disabled={isRenewingTrm}
+                        className="bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 px-3 py-2 rounded-xl font-bold text-xs transition-all flex items-center gap-1.5 disabled:opacity-50"
+                        title="Recalcular precios unitarios de productos en USD con el dólar actual"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">currency_exchange</span>
+                        {isRenewingTrm
+                          ? 'Actualizando...'
+                          : `Renovar con dólar hoy${trm ? ` ($${formatCurrency(trm)})` : ''}`}
+                      </button>
+                    )}
+                    <button
+                      onClick={() => {
+                        fetchProducts();
+                        setIsProductSearchModalOpen(true);
+                      }}
+                      className="bg-primary hover:bg-primary-dark text-white px-4 py-2 rounded-xl font-bold text-xs transition-all shadow-lg shadow-primary/20 flex items-center gap-1.5"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">add</span>
+                      Agregar Productos
+                    </button>
+                  </div>
                 </div>
 
                 {selectedProducts.length > 0 ? (

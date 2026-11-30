@@ -8,6 +8,7 @@ import { useSearchParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { notifyAdmins } from '@/lib/notifications';
 import { formatCurrency, formatQuoteId } from '@/lib/utils';
+import * as XLSX from 'xlsx';
 import AdminActionFooter from '@/components/admin/AdminActionFooter';
 import { Plus } from 'lucide-react';
 
@@ -123,6 +124,18 @@ function AdminQuotesPageContent() {
   const [isFiltersVisible, setIsFiltersVisible] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const ITEMS_PER_PAGE = 10;
+
+  // Report State
+  const [isReportModalOpen, setIsReportModalOpen] = useState(false);
+  const [reportStartDate, setReportStartDate] = useState(
+    new Date(new Date().getFullYear(), new Date().getMonth(), 1)
+      .toISOString()
+      .split('T')[0]
+  );
+  const [reportEndDate, setReportEndDate] = useState(
+    new Date().toISOString().split('T')[0]
+  );
+  const [isGeneratingReport, setIsGeneratingReport] = useState(false);
 
   // Client search states
   const [clientSearchTerm, setClientSearchTerm] = useState('');
@@ -686,7 +699,8 @@ function AdminQuotesPageContent() {
     const search = searchTerm.toLowerCase();
     const matchesSearch = q.quote_number?.toLowerCase().includes(search) || 
            q.clients?.full_name?.toLowerCase().includes(search) ||
-           q.clients?.company_name?.toLowerCase().includes(search);
+           q.clients?.company_name?.toLowerCase().includes(search) ||
+           q.clients?.contact_person?.toLowerCase().includes(search);
     
     const matchesStatus = statusFilter === 'all' || q.status === statusFilter;
     const matchesUser = userFilter === 'all' || q.profiles?.full_name === userFilter;
@@ -694,7 +708,129 @@ function AdminQuotesPageContent() {
     return matchesSearch && matchesStatus && matchesUser;
   });
 
+  const hasActiveFilters =
+    searchTerm.trim() !== '' ||
+    statusFilter !== 'all' ||
+    userFilter !== 'all';
+
+  const handleGenerateReport = async () => {
+    setIsGeneratingReport(true);
+    try {
+      const startMs = new Date(`${reportStartDate}T00:00:00`).getTime();
+      const endMs = new Date(`${reportEndDate}T23:59:59`).getTime();
+
+      let reportQuotes = [...filteredQuotes];
+      if (!hasActiveFilters) {
+        reportQuotes = reportQuotes.filter(q => {
+          const createdMs = new Date(q.created_at).getTime();
+          return createdMs >= startMs && createdMs <= endMs;
+        });
+      }
+
+      reportQuotes.sort(
+        (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+      );
+
+      if (reportQuotes.length === 0) {
+        alert(
+          hasActiveFilters
+            ? 'No se encontraron cotizaciones que coincidan con los filtros aplicados.'
+            : 'No se encontraron cotizaciones creadas en este rango de fechas.'
+        );
+        setIsGeneratingReport(false);
+        return;
+      }
+
+      const quoteIds = reportQuotes.map(q => q.id);
+
+      const { data: allItems, error: itemsError } = await supabase
+        .from('quote_items')
+        .select(`
+          quote_id,
+          quantity,
+          unit_price,
+          is_rental,
+          rental_days,
+          products (name, sku)
+        `)
+        .in('quote_id', quoteIds);
+
+      if (itemsError) throw itemsError;
+
+      const reportData = reportQuotes.map(quote => {
+        const quoteItems = (allItems || []).filter(
+          (item: any) => item.quote_id === quote.id
+        );
+
+        const productsStr = quoteItems
+          .map((item: any) => {
+            const prodName = item.products?.name || 'Producto';
+            const rentalSuffix =
+              item.is_rental && item.rental_days
+                ? ` - ${item.rental_days} día(s) alquiler`
+                : '';
+            return `${prodName} (x${item.quantity}${rentalSuffix})`;
+          })
+          .join(' | ');
+
+        const clientName =
+          quote.clients?.company_name ||
+          quote.clients?.full_name ||
+          'Sin cliente';
+
+        return {
+          'Número de cotización': quote.quote_number,
+          'Cliente': clientName,
+          'Fecha': new Date(quote.created_at).toLocaleDateString('es-CO'),
+          'Productos y cantidades': productsStr || 'Sin productos',
+          'Valor': `$${formatCurrency(quote.total_amount)}`,
+          'Estado': quote.status,
+          'Creado por': quote.profiles?.full_name || 'Sistema',
+        };
+      });
+
+      const ws = XLSX.utils.json_to_sheet(reportData);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Informe de Cotizaciones');
+
+      ws['!cols'] = [
+        { wch: 22 }, // Número de cotización
+        { wch: 32 }, // Cliente
+        { wch: 15 }, // Fecha
+        { wch: 55 }, // Productos y cantidades
+        { wch: 18 }, // Valor
+        { wch: 15 }, // Estado
+        { wch: 25 }, // Creado por
+      ];
+
+      XLSX.writeFile(
+        wb,
+        `Informe_Cotizaciones_${reportStartDate}_${reportEndDate}.xlsx`
+      );
+      setIsReportModalOpen(false);
+    } catch (error) {
+      console.error('Error generating quotes report:', error);
+      alert('Hubo un error al generar el informe de cotizaciones.');
+    } finally {
+      setIsGeneratingReport(false);
+    }
+  };
+
+  const totalPages = Math.ceil(filteredQuotes.length / ITEMS_PER_PAGE);
   const paginatedQuotes = filteredQuotes.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE);
+
+  const getPaginationPages = (current: number, total: number): (number | string)[] => {
+    if (total <= 5) {
+      return Array.from({ length: total }, (_, i) => i + 1);
+    }
+    if (current <= 3) {
+      return [1, 2, 3, '...', total];
+    }
+    if (current >= total - 2) {
+      return [1, '...', total - 2, total - 1, total];
+    }
+    return [1, '...', current - 1, current, current + 1, '...', total];
+  };
 
   return (
     <div className="flex flex-col h-full bg-slate-50">
@@ -812,6 +948,16 @@ function AdminQuotesPageContent() {
                 </select>
                 <span className="material-symbols-outlined absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none">expand_more</span>
               </div>
+
+              <button
+                onClick={() => setIsReportModalOpen(true)}
+                className="flex items-center gap-2 px-4 py-2.5 bg-primary text-white rounded-lg text-sm font-bold hover:bg-primary-dark transition-all shadow-md font-display"
+              >
+                <span className="material-symbols-outlined text-[20px]">
+                  analytics
+                </span>
+                Informe
+              </button>
             </div>
           </div>
 
@@ -899,21 +1045,41 @@ function AdminQuotesPageContent() {
                       Mostrando <span className="font-medium">{(currentPage - 1) * ITEMS_PER_PAGE + 1}</span> a <span className="font-medium">{Math.min(currentPage * ITEMS_PER_PAGE, filteredQuotes.length)}</span> de <span className="font-medium">{filteredQuotes.length}</span> resultados
                     </p>
                   </div>
-                  <div>
-                    <nav className="relative z-0 inline-flex rounded-md shadow-sm -space-x-px" aria-label="Pagination">
-                      <button onClick={() => setCurrentPage(p => p - 1)} disabled={currentPage === 1} className="relative inline-flex items-center px-2 py-2 rounded-l-md border border-slate-300 bg-white text-sm font-medium text-slate-500 hover:bg-slate-50 disabled:opacity-50">
-                        <span className="material-symbols-outlined text-[20px]">chevron_left</span>
-                      </button>
-                      {Array.from({ length: Math.ceil(filteredQuotes.length / ITEMS_PER_PAGE) }, (_, i) => i + 1).map(page => (
-                        <button key={page} onClick={() => setCurrentPage(page)} aria-current={currentPage === page ? 'page' : undefined} className={`${currentPage === page ? 'z-10 bg-primary/10 border-primary text-primary' : 'bg-white border-slate-300 text-slate-500 hover:bg-slate-50'} relative inline-flex items-center px-4 py-2 border text-sm font-medium`}>
-                          {page}
+                  {totalPages > 1 && (
+                    <div>
+                      <nav className="relative z-0 inline-flex rounded-md shadow-sm -space-x-px" aria-label="Pagination">
+                        <button onClick={() => setCurrentPage(p => Math.max(1, p - 1))} disabled={currentPage === 1} className="relative inline-flex items-center px-2 py-2 rounded-l-md border border-slate-300 bg-white text-sm font-medium text-slate-500 hover:bg-slate-50 disabled:opacity-50">
+                          <span className="material-symbols-outlined text-[20px]">chevron_left</span>
                         </button>
-                      ))}
-                      <button onClick={() => setCurrentPage(p => p + 1)} disabled={currentPage === Math.ceil(filteredQuotes.length / ITEMS_PER_PAGE)} className="relative inline-flex items-center px-2 py-2 rounded-r-md border border-slate-300 bg-white text-sm font-medium text-slate-500 hover:bg-slate-50 disabled:opacity-50">
-                        <span className="material-symbols-outlined text-[20px]">chevron_right</span>
-                      </button>
-                    </nav>
-                  </div>
+                        {getPaginationPages(currentPage, totalPages).map((page, idx) =>
+                          page === '...' ? (
+                            <span
+                              key={`quote-ellipsis-${idx}`}
+                              className="relative inline-flex items-center px-3 py-2 border border-slate-300 bg-white text-sm font-medium text-slate-400 select-none font-display"
+                            >
+                              ...
+                            </span>
+                          ) : (
+                            <button
+                              key={page}
+                              onClick={() => setCurrentPage(page as number)}
+                              aria-current={currentPage === page ? 'page' : undefined}
+                              className={`${
+                                currentPage === page
+                                  ? 'z-10 bg-primary/10 border-primary text-primary'
+                                  : 'bg-white border-slate-300 text-slate-500 hover:bg-slate-50'
+                              } relative inline-flex items-center px-4 py-2 border text-sm font-medium transition-colors font-display`}
+                            >
+                              {page}
+                            </button>
+                          )
+                        )}
+                        <button onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))} disabled={currentPage === totalPages} className="relative inline-flex items-center px-2 py-2 rounded-r-md border border-slate-300 bg-white text-sm font-medium text-slate-500 hover:bg-slate-50 disabled:opacity-50">
+                          <span className="material-symbols-outlined text-[20px]">chevron_right</span>
+                        </button>
+                      </nav>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -1846,6 +2012,133 @@ function AdminQuotesPageContent() {
                   })
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Modal de Informe */}
+      {isReportModalOpen && (
+        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-in fade-in zoom-in duration-200">
+            <div className="p-6 border-b border-slate-100 flex justify-between items-center bg-slate-50/50">
+              <div className="flex items-center gap-3">
+                <div className="size-10 rounded-xl bg-primary/10 flex items-center justify-center text-primary">
+                  <span className="material-symbols-outlined text-[24px]">
+                    analytics
+                  </span>
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900 font-display">
+                    Generar Informe de Cotizaciones
+                  </h3>
+                  <p className="text-xs text-slate-500 font-display">
+                    Exporta las cotizaciones a un archivo Excel (.xlsx)
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setIsReportModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 transition-colors"
+                disabled={isGeneratingReport}
+              >
+                <span className="material-symbols-outlined">close</span>
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest px-1">
+                    Fecha Desde
+                  </label>
+                  <input
+                    type="date"
+                    value={reportStartDate}
+                    onChange={(e) => setReportStartDate(e.target.value)}
+                    disabled={isGeneratingReport}
+                    className="w-full text-sm border-slate-200 rounded-xl focus:ring-primary focus:border-primary transition-all p-2.5"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest px-1">
+                    Fecha Hasta
+                  </label>
+                  <input
+                    type="date"
+                    value={reportEndDate}
+                    onChange={(e) => setReportEndDate(e.target.value)}
+                    disabled={isGeneratingReport}
+                    className="w-full text-sm border-slate-200 rounded-xl focus:ring-primary focus:border-primary transition-all p-2.5"
+                  />
+                </div>
+              </div>
+
+              <div className="p-4 bg-primary/5 rounded-xl border border-primary/10 space-y-2">
+                {hasActiveFilters ? (
+                  <>
+                    <p className="text-[11px] text-primary font-bold">
+                      Filtros activos aplicados ({filteredQuotes.length}{' '}
+                      {filteredQuotes.length === 1 ? 'cotización' : 'cotizaciones'}):
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {searchTerm.trim() !== '' && (
+                        <span className="px-2 py-0.5 bg-white text-primary border border-primary/20 rounded-md text-[10px] font-bold">
+                          Búsqueda: &ldquo;{searchTerm.trim()}&rdquo;
+                        </span>
+                      )}
+                      {statusFilter !== 'all' && (
+                        <span className="px-2 py-0.5 bg-white text-primary border border-primary/20 rounded-md text-[10px] font-bold">
+                          Estado: {statusFilter}
+                        </span>
+                      )}
+                      {userFilter !== 'all' && (
+                        <span className="px-2 py-0.5 bg-white text-primary border border-primary/20 rounded-md text-[10px] font-bold">
+                          Creado por: {userFilter}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-primary font-medium leading-relaxed">
+                      El informe se generará únicamente para las cotizaciones que
+                      cumplen con estos filtros.
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-[11px] text-primary font-medium leading-relaxed">
+                    <span className="font-bold">Nota:</span> El informe incluirá
+                    las cotizaciones creadas en este rango de fechas con sus
+                    productos, cantidades, valor, estado y creador.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="p-6 bg-slate-50 border-t border-slate-100 flex gap-3">
+              <button
+                onClick={() => setIsReportModalOpen(false)}
+                className="flex-1 px-4 py-2.5 text-slate-600 font-bold text-sm hover:bg-slate-100 rounded-xl transition-all"
+                disabled={isGeneratingReport}
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={handleGenerateReport}
+                disabled={isGeneratingReport}
+                className="flex-1 px-4 py-2.5 bg-primary text-white font-bold text-sm rounded-xl hover:bg-primary-dark transition-all shadow-md shadow-primary/20 flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                {isGeneratingReport ? (
+                  <>
+                    <div className="size-4 border-2 border-white/30 border-t-white animate-spin rounded-full"></div>
+                    Generando...
+                  </>
+                ) : (
+                  <>
+                    <span className="material-symbols-outlined text-[18px]">
+                      download
+                    </span>
+                    Descargar XLSX
+                  </>
+                )}
+              </button>
             </div>
           </div>
         </div>

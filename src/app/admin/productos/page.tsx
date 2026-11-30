@@ -162,6 +162,10 @@ export default function AdminProductsPage() {
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [productToDelete, setProductToDelete] = useState<Product | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [duplicateSkuAlert, setDuplicateSkuAlert] = useState<{
+    sku: string;
+    existingName?: string;
+  } | null>(null);
 
   // State for pagination
   const [currentPage, setCurrentPage] = useState(1);
@@ -671,17 +675,37 @@ export default function AdminProductsPage() {
         }
     }
 
+    const cleanedSku = sku.trim();
+
     try {
+        const localDuplicate = products.find(
+            p =>
+                (!isEditing || !productToEdit || p.id !== productToEdit.id) &&
+                (p.sku || '').trim().toLowerCase() === cleanedSku.toLowerCase()
+        );
+
+        if (localDuplicate) {
+            setDuplicateSkuAlert({
+                sku: cleanedSku,
+                existingName: localDuplicate.name || undefined,
+            });
+            setIsSubmitting(false);
+            return;
+        }
+
         const { data: existingSku, error: skuError } = await supabase
             .from('products')
-            .select('id')
-            .eq('sku', sku)
+            .select('id, name, sku')
+            .ilike('sku', cleanedSku)
             .neq('id', isEditing && productToEdit ? productToEdit.id : -1);
 
         if (skuError) throw skuError;
 
         if (existingSku && existingSku.length > 0) {
-            setFormError(`El SKU "${sku}" ya está siendo utilizado por otro producto.`);
+            setDuplicateSkuAlert({
+                sku: cleanedSku,
+                existingName: existingSku[0].name || undefined,
+            });
             setIsSubmitting(false);
             return;
         }
@@ -819,7 +843,7 @@ export default function AdminProductsPage() {
           description, 
           category_id: parseInt(category_id), 
           brand_id: parseInt(brand_id), 
-          sku, 
+          sku: cleanedSku, 
           price: isRental ? (rental_price ? parseFloat(rental_price as string) : null) : finalPrice, 
           original_price: isRental ? null : finalOriginalPrice, 
           price_usd: isRental ? null : (price_usd ? parseFloat(price_usd as string) : null),
@@ -864,7 +888,14 @@ export default function AdminProductsPage() {
         hint: err.hint,
         code: err.code
       });
-      setFormError(`Error al guardar producto: ${err.message || 'Error desconocido'}`);
+      const errMsg = (err?.message || '').toLowerCase();
+      if (err?.code === '23505' || errMsg.includes('duplicate key') || errMsg.includes('unique constraint')) {
+        setDuplicateSkuAlert({
+          sku: cleanedSku,
+        });
+      } else {
+        setFormError(`Error al guardar producto: ${err.message || 'Error desconocido'}`);
+      }
       // Rollback newly uploaded files if DB save fails
       if(uploadedFileNames.length > 0) await supabase.storage.from('product_images').remove(uploadedFileNames);
     } finally {
@@ -2054,6 +2085,54 @@ export default function AdminProductsPage() {
       </div>
     </div>
   )}
+
+      {/* MODAL ALERTA SKU DUPLICADO */}
+      {duplicateSkuAlert && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[130] flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in duration-300 border border-amber-100">
+            <div className="p-6 text-center">
+              <div className="size-16 rounded-full bg-amber-50 border border-amber-200 flex items-center justify-center mx-auto mb-4">
+                <span className="material-symbols-outlined text-amber-600 text-[34px]">
+                  warning
+                </span>
+              </div>
+              <h3 className="text-xl font-bold text-slate-900 mb-2 font-display">
+                SKU ya registrado
+              </h3>
+              <p className="text-slate-600 text-sm font-display leading-relaxed mb-4">
+                Ya existe un producto registrado con el código SKU{" "}
+                <span className="font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded-md font-mono">
+                  {duplicateSkuAlert.sku}
+                </span>
+                .
+              </p>
+              {duplicateSkuAlert.existingName && (
+                <div className="bg-amber-50/70 border border-amber-200/70 rounded-xl p-3 mb-6 text-left flex items-center gap-3">
+                  <span className="material-symbols-outlined text-amber-600 text-[22px] shrink-0">
+                    inventory_2
+                  </span>
+                  <div className="overflow-hidden">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-amber-700 font-display">
+                      Producto existente:
+                    </p>
+                    <p className="text-sm font-bold text-slate-900 truncate font-display">
+                      {duplicateSkuAlert.existingName}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setDuplicateSkuAlert(null)}
+                className="w-full px-6 py-3 bg-primary text-white rounded-xl text-sm font-bold hover:bg-primary-dark transition-all shadow-lg shadow-primary/20 font-display active:scale-95"
+              >
+                Entendido
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
 {isDeleteModalOpen && productToDelete && (<div className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true"><div className="bg-white rounded-xl shadow-2xl w-full max-w-md flex flex-col"><div className="p-6 flex items-start gap-4"><div className="size-12 rounded-full bg-red-100 text-red-600 flex items-center justify-center shrink-0"><span className="material-symbols-outlined text-3xl">warning</span></div><div><h2 className="text-xl font-bold text-slate-900">Eliminar Producto</h2><p className="text-slate-600 mt-2">¿Estás seguro de que quieres eliminar "<strong>{productToDelete?.name}</strong>"? Esta acción es irreversible.</p></div></div><div className="p-6 border-t border-slate-200 bg-slate-50 flex justify-end gap-3"><button onClick={closeDeleteModal} type="button" className="px-5 py-2.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-sm font-bold shadow-sm hover:bg-slate-50">Cancelar</button><button onClick={handleConfirmDelete} disabled={isDeleting} type="button" className="px-5 py-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-bold shadow-md disabled:bg-red-600/50 disabled:cursor-not-allowed transition-all">{isDeleting ? 'Eliminando...' : 'Sí, eliminar'}</button></div></div></div>)}
 

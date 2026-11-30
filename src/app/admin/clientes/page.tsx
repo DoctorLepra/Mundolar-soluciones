@@ -311,6 +311,10 @@ const AdminClientsPageContent = () => {
   });
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [duplicateAlertData, setDuplicateAlertData] = useState<{
+    documentNumber: string;
+    existingName?: string;
+  } | null>(null);
 
   const selectedClient = clients.find((c) => c.id === selectedClientId) || null;
   const selectedTask = tasks.find((t) => t.id === selectedTaskId) || null;
@@ -1312,12 +1316,58 @@ const AdminClientsPageContent = () => {
     setIsSubmitting(true);
 
     if (
-      formData.source === "Referido por marca" &&
+      (formData.source === "Referido por marca" ||
+        formData.source_type === "Referido por marca") &&
       !formData.referred_by_brand_id
     ) {
       alert("Por favor selecciona una marca referida.");
       setIsSubmitting(false);
       return;
+    }
+
+    const cleanedDoc = formData.document_number.trim();
+    if (cleanedDoc) {
+      const normalizeDoc = (val?: string | null) =>
+        (val || "").trim().replace(/[\.\-\s]/g, "").toLowerCase();
+      const targetNormalized = normalizeDoc(cleanedDoc);
+
+      const existingLocal = clients.find(
+        (c) =>
+          (!isEditMode || c.id !== editingClientId) &&
+          ((c.document_number &&
+            normalizeDoc(c.document_number) === targetNormalized) ||
+            (c.nit && normalizeDoc(c.nit) === targetNormalized)),
+      );
+
+      if (existingLocal) {
+        setDuplicateAlertData({
+          documentNumber: cleanedDoc,
+          existingName:
+            existingLocal.full_name || existingLocal.company_name || undefined,
+        });
+        setIsSubmitting(false);
+        return;
+      }
+
+      // Also verify directly in Supabase in case client list is not exhaustive
+      const { data: existingDb } = await supabase
+        .from("clients")
+        .select("id, full_name, document_number, nit")
+        .or(`document_number.eq."${cleanedDoc}",nit.eq."${cleanedDoc}"`)
+        .limit(5);
+
+      const conflictDb = (existingDb || []).find(
+        (c) => !isEditMode || c.id !== editingClientId,
+      );
+
+      if (conflictDb) {
+        setDuplicateAlertData({
+          documentNumber: cleanedDoc,
+          existingName: conflictDb.full_name || undefined,
+        });
+        setIsSubmitting(false);
+        return;
+      }
     }
 
     try {
@@ -1349,11 +1399,11 @@ const AdminClientsPageContent = () => {
         address: formData.address,
         notes: formData.notes,
         client_type: clientType,
-        document_number: formData.document_number,
+        document_number: cleanedDoc,
         document_type:
           clientType === "Natural" ? formData.document_type : "NIT",
         status: isEditMode ? selectedClient?.status : "Inactivo",
-        nit: clientType === "Empresa" ? formData.document_number : null,
+        nit: clientType === "Empresa" ? cleanedDoc : null,
         contact_person:
           clientType === "Empresa" ? formData.contact_person : null,
         position: clientType === "Empresa" ? formData.position : null,
@@ -1364,8 +1414,8 @@ const AdminClientsPageContent = () => {
         source_type: formData.source_type,
         source_sub_type: formData.source_sub_type,
         referred_by_brand_id:
-          formData.source_type === "Referido por marca" ||
-          formData.source_type === "Referido por cliente"
+          formData.source_type === "Referido por marca" &&
+          formData.referred_by_brand_id > 0
             ? formData.referred_by_brand_id
             : null,
         assigned_to_name: formData.assigned_to_name || null,
@@ -1392,7 +1442,19 @@ const AdminClientsPageContent = () => {
       resetForm();
       fetchClients();
     } catch (error: any) {
-      if (error.message?.includes("bucket_not_found") || error.status === 400) {
+      const errMsg = (error?.message || "").toLowerCase();
+      if (
+        error?.code === "23505" ||
+        errMsg.includes("duplicate key") ||
+        errMsg.includes("unique constraint")
+      ) {
+        setDuplicateAlertData({
+          documentNumber: formData.document_number.trim(),
+        });
+      } else if (
+        error.message?.includes("bucket_not_found") ||
+        error.status === 400
+      ) {
         alert(
           `Error de Almacenamiento: Asegúrate de que existe el bucket 'client_images' en Supabase Storage.`,
         );
@@ -4327,6 +4389,54 @@ const AdminClientsPageContent = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL ALERTA TERCERO DUPLICADO */}
+      {duplicateAlertData && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[120] flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in duration-300 border border-amber-100">
+            <div className="p-6 text-center">
+              <div className="size-16 rounded-full bg-amber-50 border border-amber-200 flex items-center justify-center mx-auto mb-4">
+                <span className="material-symbols-outlined text-amber-600 text-[34px]">
+                  warning
+                </span>
+              </div>
+              <h3 className="text-xl font-bold text-slate-900 mb-2 font-display">
+                Tercero ya registrado
+              </h3>
+              <p className="text-slate-600 text-sm font-display leading-relaxed mb-4">
+                Ya existe un tercero registrado con el número de documento{" "}
+                <span className="font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded-md">
+                  {duplicateAlertData.documentNumber}
+                </span>
+                .
+              </p>
+              {duplicateAlertData.existingName && (
+                <div className="bg-amber-50/70 border border-amber-200/70 rounded-xl p-3 mb-6 text-left flex items-center gap-3">
+                  <span className="material-symbols-outlined text-amber-600 text-[22px] shrink-0">
+                    badge
+                  </span>
+                  <div className="overflow-hidden">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-amber-700 font-display">
+                      Registrado a nombre de:
+                    </p>
+                    <p className="text-sm font-bold text-slate-900 truncate font-display">
+                      {duplicateAlertData.existingName}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setDuplicateAlertData(null)}
+                className="w-full px-6 py-3 bg-primary text-white rounded-xl text-sm font-bold hover:bg-primary-dark transition-all shadow-lg shadow-primary/20 font-display active:scale-95"
+              >
+                Entendido
+              </button>
+            </div>
           </div>
         </div>
       )}

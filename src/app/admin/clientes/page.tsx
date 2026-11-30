@@ -966,8 +966,10 @@ const AdminClientsPageContent = () => {
     const matchesSearch =
       client.full_name?.toLowerCase().includes(searchStr) ||
       client.company_name?.toLowerCase().includes(searchStr) ||
-      client.document_number?.includes(searchStr) ||
-      client.document_info?.includes(searchStr) ||
+      client.contact_person?.toLowerCase().includes(searchStr) ||
+      client.document_number?.toLowerCase().includes(searchStr) ||
+      client.document_info?.toLowerCase().includes(searchStr) ||
+      client.nit?.toLowerCase().includes(searchStr) ||
       client.email?.toLowerCase().includes(searchStr) ||
       client.phone?.includes(searchStr);
 
@@ -975,10 +977,16 @@ const AdminClientsPageContent = () => {
       statusFilter === "all" || client.status === statusFilter;
     const matchesType =
       typeFilter === "all" || client.client_type === typeFilter;
+    const clientSource = client.source_type || client.source || "Nuevo";
     const matchesSource =
       sourceFilter === "all" ||
-      (sourceFilter === "Nuevo" && client.source === "Nuevo") ||
-      (sourceFilter === "Mercado Libre" && client.source === "Mercado Libre") ||
+      (sourceFilter === "Nuevo" && clientSource === "Nuevo") ||
+      (sourceFilter === "Redes sociales" && clientSource === "Redes sociales") ||
+      (sourceFilter === "Gestion marketing" && clientSource === "Gestion marketing") ||
+      (sourceFilter === "Referido por cliente" && clientSource === "Referido por cliente") ||
+      (sourceFilter === "Referido por marca" && clientSource === "Referido por marca") ||
+      (sourceFilter === "Mercado Libre" && clientSource === "Mercado Libre") ||
+      (sourceFilter === "Otro" && clientSource === "Otro") ||
       (sourceFilter.startsWith("brand_") &&
         client.referred_by_brand_id === parseInt(sourceFilter.split("_")[1]));
     const matchesTag =
@@ -1050,6 +1058,19 @@ const AdminClientsPageContent = () => {
     taskCurrentPage * TASKS_PER_PAGE,
     filteredTasks.length,
   );
+
+  const getPaginationPages = (current: number, total: number): (number | string)[] => {
+    if (total <= 5) {
+      return Array.from({ length: total }, (_, i) => i + 1);
+    }
+    if (current <= 3) {
+      return [1, 2, 3, "...", total];
+    }
+    if (current >= total - 2) {
+      return [1, "...", total - 2, total - 1, total];
+    }
+    return [1, "...", current - 1, current, current + 1, "...", total];
+  };
 
   const handleClearFilters = () => {
     setStatusFilter("all");
@@ -1137,20 +1158,42 @@ const AdminClientsPageContent = () => {
     }
   };
 
+  const hasActiveFilters =
+    searchTerm.trim() !== "" ||
+    statusFilter !== "all" ||
+    typeFilter !== "all" ||
+    sourceFilter !== "all" ||
+    tagFilter !== "all" ||
+    showOnlyNew;
+
   const handleGenerateReport = async () => {
     setIsGeneratingReport(true);
     try {
-      // 1. Fetch clients created in the range
-      const { data: reportClients, error: clientsError } = await supabase
-        .from("clients")
-        .select("*")
-        .gte("created_at", `${reportStartDate}T00:00:00`)
-        .lte("created_at", `${reportEndDate}T23:59:59`)
-        .order("created_at", { ascending: true });
+      // 1. Determine clients to include based on active filters
+      // If user applied any search or filter (e.g. procedencia, nombre, email, empresa),
+      // report covers the matching filteredClients. If no filters are active, filter by date range.
+      const startMs = new Date(`${reportStartDate}T00:00:00`).getTime();
+      const endMs = new Date(`${reportEndDate}T23:59:59`).getTime();
 
-      if (clientsError) throw clientsError;
-      if (!reportClients || reportClients.length === 0) {
-        alert("No se encontraron clientes creados en este rango de fechas.");
+      let reportClients = [...filteredClients];
+      if (!hasActiveFilters) {
+        reportClients = reportClients.filter((c) => {
+          const createdMs = new Date(c.created_at).getTime();
+          return createdMs >= startMs && createdMs <= endMs;
+        });
+      }
+
+      reportClients.sort(
+        (a, b) =>
+          new Date(a.created_at).getTime() - new Date(b.created_at).getTime(),
+      );
+
+      if (reportClients.length === 0) {
+        alert(
+          hasActiveFilters
+            ? "No se encontraron clientes que coincidan con los filtros aplicados."
+            : "No se encontraron clientes creados en este rango de fechas.",
+        );
         setIsGeneratingReport(false);
         return;
       }
@@ -1201,6 +1244,21 @@ const AdminClientsPageContent = () => {
 
         const rangeStr = `${reportStartDate} / ${reportEndDate}`;
 
+        const referralBrand = client.referred_by_brand_id
+          ? brands.find((b) => b.id === client.referred_by_brand_id)?.name
+          : "";
+        let detailedSource = client.source_type || client.source || "Nuevo";
+        if (client.source_sub_type) {
+          detailedSource += `: ${client.source_sub_type}`;
+        }
+        if (
+          (client.source_type === "Referido por marca" ||
+            client.source === "Referido por marca") &&
+          referralBrand
+        ) {
+          detailedSource = `Referido por marca: ${referralBrand}`;
+        }
+
         return {
           "Rango del informe": rangeStr,
           Empresa: client.client_type === "Empresa" ? client.full_name : "N/A",
@@ -1210,6 +1268,7 @@ const AdminClientsPageContent = () => {
               : client.full_name,
           Teléfono: client.phone || "N/A",
           Email: client.email || "N/A",
+          Procedencia: detailedSource,
           Requerimientos: client.notes || "Sin requerimientos",
           "Id de pedidos": orderIds || "Sin pedidos en el rango",
           "Linea de tiempo": timeline || "Sin interacciones registradas",
@@ -1228,6 +1287,7 @@ const AdminClientsPageContent = () => {
         { wch: 25 }, // Contacto
         { wch: 15 }, // Telefono
         { wch: 30 }, // Email
+        { wch: 25 }, // Procedencia
         { wch: 40 }, // Requerimientos
         { wch: 20 }, // Pedidos
         { wch: 60 }, // Timeline
@@ -1663,6 +1723,8 @@ const AdminClientsPageContent = () => {
                         Filtros
                         {(statusFilter !== "all" ||
                           typeFilter !== "all" ||
+                          sourceFilter !== "all" ||
+                          tagFilter !== "all" ||
                           showOnlyNew) && (
                           <span className="size-2 rounded-full bg-primary animate-pulse"></span>
                         )}
@@ -1714,10 +1776,23 @@ const AdminClientsPageContent = () => {
                               >
                                 <option value="all">Todas</option>
                                 <option value="Nuevo">Nuevo</option>
+                                <option value="Redes sociales">
+                                  Redes sociales
+                                </option>
+                                <option value="Gestion marketing">
+                                  Gestión marketing
+                                </option>
+                                <option value="Referido por cliente">
+                                  Referido por cliente
+                                </option>
+                                <option value="Referido por marca">
+                                  Referido por marca (Todas)
+                                </option>
                                 <option value="Mercado Libre">
                                   Mercado Libre
                                 </option>
-                                <optgroup label="Referido por Marca">
+                                <option value="Otro">Otro</option>
+                                <optgroup label="Referido por Marca Específica">
                                   {brands.map((brand) => (
                                     <option
                                       key={brand.id}
@@ -2057,25 +2132,32 @@ const AdminClientsPageContent = () => {
                                 chevron_left
                               </span>
                             </button>
-                            {Array.from(
-                              { length: totalPages },
-                              (_, i) => i + 1,
-                            ).map((page) => (
-                              <button
-                                key={page}
-                                onClick={() => setCurrentPage(page)}
-                                aria-current={
-                                  currentPage === page ? "page" : undefined
-                                }
-                                className={`${
-                                  currentPage === page
-                                    ? "z-10 bg-primary/10 border-primary text-primary"
-                                    : "bg-white border-slate-300 text-slate-500 hover:bg-slate-50"
-                                } relative inline-flex items-center px-4 py-2 border text-sm font-medium transition-colors font-display`}
-                              >
-                                {page}
-                              </button>
-                            ))}
+                            {getPaginationPages(currentPage, totalPages).map(
+                              (page, idx) =>
+                                page === "..." ? (
+                                  <span
+                                    key={`ellipsis-${idx}`}
+                                    className="relative inline-flex items-center px-3 py-2 border border-slate-300 bg-white text-sm font-medium text-slate-400 select-none font-display"
+                                  >
+                                    ...
+                                  </span>
+                                ) : (
+                                  <button
+                                    key={page}
+                                    onClick={() => setCurrentPage(page as number)}
+                                    aria-current={
+                                      currentPage === page ? "page" : undefined
+                                    }
+                                    className={`${
+                                      currentPage === page
+                                        ? "z-10 bg-primary/10 border-primary text-primary"
+                                        : "bg-white border-slate-300 text-slate-500 hover:bg-slate-50"
+                                    } relative inline-flex items-center px-4 py-2 border text-sm font-medium transition-colors font-display`}
+                                  >
+                                    {page}
+                                  </button>
+                                ),
+                            )}
                             <button
                               onClick={() =>
                                 setCurrentPage((p) =>
@@ -2484,19 +2566,33 @@ const AdminClientsPageContent = () => {
                                 chevron_left
                               </span>
                             </button>
-                            {Array.from({ length: Math.min(taskTotalPages, 10) }, (_, i) => (
-                              <button
-                                key={i + 1}
-                                onClick={() => setTaskCurrentPage(i + 1)}
-                                className={`relative inline-flex items-center px-4 py-2 border text-sm font-medium font-display ${
-                                  taskCurrentPage === i + 1
-                                    ? "z-10 bg-primary border-primary text-white"
-                                    : "bg-white border-gray-300 text-gray-500 hover:bg-gray-50"
-                                }`}
-                              >
-                                {i + 1}
-                              </button>
-                            ))}
+                            {getPaginationPages(
+                              taskCurrentPage,
+                              taskTotalPages,
+                            ).map((page, idx) =>
+                              page === "..." ? (
+                                <span
+                                  key={`task-ellipsis-${idx}`}
+                                  className="relative inline-flex items-center px-3 py-2 border border-gray-300 bg-white text-sm font-medium text-gray-400 select-none font-display"
+                                >
+                                  ...
+                                </span>
+                              ) : (
+                                <button
+                                  key={page}
+                                  onClick={() =>
+                                    setTaskCurrentPage(page as number)
+                                  }
+                                  className={`relative inline-flex items-center px-4 py-2 border text-sm font-medium font-display ${
+                                    taskCurrentPage === page
+                                      ? "z-10 bg-primary border-primary text-white"
+                                      : "bg-white border-gray-300 text-gray-500 hover:bg-gray-50"
+                                  }`}
+                                >
+                                  {page}
+                                </button>
+                              ),
+                            )}
                             <button
                               onClick={() =>
                                 setTaskCurrentPage((p) =>
@@ -4333,12 +4429,65 @@ const AdminClientsPageContent = () => {
                 </div>
               </div>
 
-              <div className="p-4 bg-primary/5 rounded-xl border border-primary/10">
-                <p className="text-[11px] text-primary font-medium leading-relaxed">
-                  <span className="font-bold">Nota:</span> El informe incluirá
-                  los clientes creados en este rango, sus pedidos registrados y
-                  su línea de tiempo completa hasta la fecha.
-                </p>
+              <div className="p-4 bg-primary/5 rounded-xl border border-primary/10 space-y-2">
+                {hasActiveFilters ? (
+                  <>
+                    <p className="text-[11px] text-primary font-bold">
+                      Filtros activos aplicados ({filteredClients.length}{" "}
+                      {filteredClients.length === 1 ? "cliente" : "clientes"}):
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {searchTerm.trim() !== "" && (
+                        <span className="px-2 py-0.5 bg-white text-primary border border-primary/20 rounded-md text-[10px] font-bold">
+                          Búsqueda: &ldquo;{searchTerm.trim()}&rdquo;
+                        </span>
+                      )}
+                      {sourceFilter !== "all" && (
+                        <span className="px-2 py-0.5 bg-white text-primary border border-primary/20 rounded-md text-[10px] font-bold">
+                          Procedencia:{" "}
+                          {sourceFilter.startsWith("brand_")
+                            ? brands.find(
+                                (b) =>
+                                  b.id ===
+                                  parseInt(sourceFilter.split("_")[1]),
+                              )?.name || "Marca"
+                            : sourceFilter}
+                        </span>
+                      )}
+                      {statusFilter !== "all" && (
+                        <span className="px-2 py-0.5 bg-white text-primary border border-primary/20 rounded-md text-[10px] font-bold">
+                          Estado: {statusFilter}
+                        </span>
+                      )}
+                      {typeFilter !== "all" && (
+                        <span className="px-2 py-0.5 bg-white text-primary border border-primary/20 rounded-md text-[10px] font-bold">
+                          Tipo: {typeFilter}
+                        </span>
+                      )}
+                      {tagFilter !== "all" && (
+                        <span className="px-2 py-0.5 bg-white text-primary border border-primary/20 rounded-md text-[10px] font-bold">
+                          Etiqueta: {tagFilter}
+                        </span>
+                      )}
+                      {showOnlyNew && (
+                        <span className="px-2 py-0.5 bg-white text-primary border border-primary/20 rounded-md text-[10px] font-bold">
+                          Solo nuevos (30d)
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-primary font-medium leading-relaxed">
+                      El informe se generará únicamente para los clientes que
+                      cumplen con estos filtros, incluyendo sus pedidos en el
+                      rango de fechas y su línea de tiempo.
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-[11px] text-primary font-medium leading-relaxed">
+                    <span className="font-bold">Nota:</span> El informe incluirá
+                    los clientes creados en este rango, sus pedidos registrados y
+                    su línea de tiempo completa hasta la fecha.
+                  </p>
+                )}
               </div>
             </div>
 

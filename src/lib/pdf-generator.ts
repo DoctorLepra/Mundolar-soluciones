@@ -67,7 +67,8 @@ const drawFormattedText = (
   maxY?: number,
   dryRun: boolean = false,
   normalFontSize?: number,
-  normalLineHeight?: number
+  normalLineHeight?: number,
+  onPageBreak?: () => number
 ): number => {
   const bodyFontSize = normalFontSize ?? fontSize;
   const bodyLineHeight = normalLineHeight ?? lineHeight;
@@ -76,6 +77,14 @@ const drawFormattedText = (
   let currentY = y;
 
   for (const line of lines) {
+    if (!dryRun && maxY && currentY > maxY) {
+      if (onPageBreak) {
+        currentY = onPageBreak();
+      } else {
+        return currentY;
+      }
+    }
+
     // Parse **bold** segments
     const parts: { text: string; bold: boolean }[] = [];
     const regex = /\*\*(.+?)\*\*/g;
@@ -114,7 +123,15 @@ const drawFormattedText = (
         if (currentX + wordWidth > x + maxWidth && currentX > x) {
           // Wrap to next line
           currentY += activeLineHeight;
-          if (maxY && currentY > maxY) return currentY;
+          if (!dryRun && maxY && currentY > maxY) {
+            if (onPageBreak) {
+              currentY = onPageBreak();
+              doc.setFont('helvetica', part.bold ? 'bold' : 'normal');
+              doc.setFontSize(part.bold ? fontSize : bodyFontSize);
+            } else {
+              return currentY;
+            }
+          }
           currentX = x;
           // Re-draw without leading space
           const cleanWord = words[i];
@@ -131,7 +148,6 @@ const drawFormattedText = (
       }
     }
     currentY += activeLineHeight;
-    if (maxY && currentY > maxY) return currentY;
     // Reset X for new line
   }
 
@@ -142,6 +158,9 @@ export const generateQuotePDF = async ({ quote, items, advisor, customDescriptio
   const doc = new jsPDF('p', 'mm', 'a4');
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 22; // 2.2 cm a cada lado
+  const contentWidth = pageWidth - marginX * 2;
+  const baseFontSize = 7.5;
 
   // Colors
   const primaryRed = [192, 0, 0]; // #C00000
@@ -149,100 +168,103 @@ export const generateQuotePDF = async ({ quote, items, advisor, customDescriptio
 
   // 1. Header & Logo
   const logoBase64 = await getBase64ImageFromUrl('/img/logo-rojo-negro.png');
+  let logoBottomY = 26;
+  if (logoBase64) {
+    const imgProps = doc.getImageProperties(logoBase64);
+    const hImgWidth = 40; // 4 cm ancho aprox
+    const hImgHeight = (imgProps.height * hImgWidth) / imgProps.width;
+    logoBottomY = 10 + hImgHeight;
+  }
 
-  // Helper for page decorations (Watermark & Footer)
+  // Helper for page decorations (Header Logo & Footer, sin marca de agua de fondo)
   const decoratedPages = new Set<number>();
   const addPageDecorations = (doc: jsPDF) => {
     const currentPage = (doc as any).internal.getCurrentPageInfo().pageNumber;
     if (decoratedPages.has(currentPage)) return;
     decoratedPages.add(currentPage);
 
-    // Watermark
     if (logoBase64) {
-      doc.saveGraphicsState();
-      doc.setGState(new (doc as any).GState({ opacity: 0.1 }));
       const imgProps = doc.getImageProperties(logoBase64);
-      const wWidth = 80;
-      const wHeight = (imgProps.height * wWidth) / imgProps.width;
-      doc.addImage(logoBase64, 'PNG', pageWidth / 2 - wWidth / 2, pageHeight / 2 - wHeight / 2, wWidth, wHeight);
-      doc.restoreGraphicsState();
-
-      // Top Logo (Normal Opacity)
-      const hImgWidth = 45;
+      const hImgWidth = 40; // 4 cm ancho aprox
       const hImgHeight = (imgProps.height * hImgWidth) / imgProps.width;
-      doc.addImage(logoBase64, 'PNG', 20, 10, hImgWidth, hImgHeight);
+      doc.addImage(logoBase64, 'PNG', marginX, 10, hImgWidth, hImgHeight);
     }
 
     // Footer
     const footerY = pageHeight - 15;
     doc.setDrawColor(primaryRed[0], primaryRed[1], primaryRed[2]);
     doc.setLineWidth(0.5);
-    doc.line(20, footerY - 5, pageWidth - 20, footerY - 5);
+    doc.line(marginX, footerY - 5, pageWidth - marginX, footerY - 5);
     
-    doc.setFontSize(8);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(baseFontSize);
     doc.setTextColor(textGray[0], textGray[1], textGray[2]);
     const footerText1 = "www.mundolarsoluciones.com  |  (57) 305 2200300 - (601) 5206334  |  comercial@mundolarsoluciones.com";
     const footerText2 = "Cr 7 No. 156 - 68 Ed North Point III Bogotá - Colombia";
     
     doc.text(footerText1, pageWidth / 2, footerY, { align: 'center' });
-    doc.text(footerText2, pageWidth / 2, footerY + 4, { align: 'center' });
+    doc.text(footerText2, pageWidth / 2, footerY + 3.5, { align: 'center' });
   };
 
   // 1. Initial Page Header & Logo
   addPageDecorations(doc); // Decorate first page (includes logo)
 
-  // Date
+  // Date (~1 cm debajo del logo)
   const months = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
   const date = new Date(quote.created_at);
   const dateStr = `Bogotá, ${date.getDate()} de ${months[date.getMonth()]} de ${date.getFullYear()}`;
   
+  const dateY = Math.round(logoBottomY + 10);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(10);
+  doc.setFontSize(baseFontSize);
   doc.setTextColor(textGray[0], textGray[1], textGray[2]);
-  doc.text(dateStr, 20, 58);
+  doc.text(dateStr, marginX, dateY);
 
   // 2. Client Info
   const clientObj = Array.isArray(quote.clients) ? quote.clients[0] : quote.clients;
   const persona = (clientObj?.contact_person || '').trim();
   const empresa = (clientObj?.full_name || clientObj?.company_name || clientObj?.company || '').trim();
 
-  let currentInfoY = 75;
+  let currentInfoY = dateY + 8;
   doc.setTextColor(textDark[0], textDark[1], textDark[2]);
-  doc.setFontSize(11);
+  doc.setFontSize(baseFontSize);
 
   doc.setFont('helvetica', 'normal');
-  doc.text('Señor/a', 20, currentInfoY);
-  currentInfoY += 4;
+  doc.text('Señor/a', marginX, currentInfoY);
+  currentInfoY += 3.5;
 
   if (persona && empresa && persona.toUpperCase() !== empresa.toUpperCase()) {
     doc.setFont('helvetica', 'bold');
-    doc.text(persona.toUpperCase(), 20, currentInfoY);
-    currentInfoY += 4;
+    doc.text(persona.toUpperCase(), marginX, currentInfoY);
+    currentInfoY += 3.5;
     doc.setFont('helvetica', 'bold');
-    doc.text(empresa.toUpperCase(), 20, currentInfoY);
-    currentInfoY += 6;
+    doc.text(empresa.toUpperCase(), marginX, currentInfoY);
+    currentInfoY += 4;
   } else {
     const finalName = persona || empresa || 'CLIENTE';
     doc.setFont('helvetica', 'bold');
-    doc.text(finalName.toUpperCase(), 20, currentInfoY);
-    currentInfoY += 6;
+    doc.text(finalName.toUpperCase(), marginX, currentInfoY);
+    currentInfoY += 4;
   }
 
   // 3. Title
+  const titleY = currentInfoY + 3;
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12);
+  doc.setFontSize(baseFontSize);
   doc.setTextColor(primaryRed[0], primaryRed[1], primaryRed[2]);
   const titleText = `Propuesta Comercial No. ${quote.quote_number || formatQuoteId(quote.id)}`;
   const titleWidth = doc.getTextWidth(titleText);
-  doc.text(titleText, pageWidth - 20 - titleWidth, 95);
+  doc.text(titleText, pageWidth - marginX - titleWidth, titleY);
 
   // 4. Intro Text
+  const introY = titleY + 7;
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(10);
+  doc.setFontSize(baseFontSize);
   doc.setTextColor(textDark[0], textDark[1], textDark[2]);
   const introText = "De acuerdo a solicitud nos permitimos enviar propuesta comercial, siendo todo un gusto colocar nuestra compañía a su servicio.";
-  const splitIntro = doc.splitTextToSize(introText, pageWidth - 40);
-  doc.text(splitIntro, 20, 110);
+  const splitIntro = doc.splitTextToSize(introText, contentWidth);
+  doc.text(splitIntro, marginX, introY);
+  const tableStartY = introY + (splitIntro.length * 3.5) + 3;
 
   // 5. Product Table
   const tableData = await Promise.all(items.map(async (item: any, itemIndex: number) => {
@@ -278,28 +300,29 @@ export const generateQuotePDF = async ({ quote, items, advisor, customDescriptio
       sku: item.products?.sku || 'N/A',
       name: finalDescription,
       qty: item.quantity.toString(),
-      price: `$ ${formatCurrency(item.unit_price)}`, // Added space
-      total: `$ ${formatCurrency(item.quantity * item.unit_price * (item.is_rental && item.rental_days ? item.rental_days : 1))}`, // Added space
+      price: `$ ${formatCurrency(item.unit_price)}`,
+      total: `$ ${formatCurrency(item.quantity * item.unit_price * (item.is_rental && item.rental_days ? item.rental_days : 1))}`,
       imgBase64,
       format
     };
   }));
 
-  let col4X = 130;
+  let col4X = pageWidth - marginX - 50;
   let col4W = 25;
   let col5W = 25;
 
-  const descColWidth = pageWidth - 40 - (10 + 30 + 12 + 25 + 25);
+  const descColWidth = contentWidth - (10 + 30 + 12 + 25 + 25);
+  const newPageTopY = Math.round(logoBottomY + 8);
 
   autoTable(doc, {
-    startY: 120,
-    margin: { top: 55, bottom: 30, left: 20, right: 20 },
+    startY: tableStartY,
+    margin: { top: newPageTopY, bottom: 26, left: marginX, right: marginX },
     rowPageBreak: 'avoid',
-    head: [['Nº', 'IMAGEN', 'DESCRIPCIÓN', 'CANT', 'VALOR UNIT', 'VALOR TOTAL']],
+    head: [['Nº', 'IMAGEN', 'DESCRIPCIÓN', 'CANT.', 'VALOR UNIT.', 'VALOR TOTAL']],
     body: tableData.map((d: any, index: number) => [(index + 1).toString(), '', d.name, d.qty, d.price, d.total]),
-    theme: 'grid',
-    styles: { fontSize: 9, cellPadding: 1.5, lineColor: [0, 0, 0], lineWidth: 0.1, halign: 'center', valign: 'middle', fillColor: false },
-    headStyles: { fillColor: primaryRed as [number, number, number], textColor: [255, 255, 255],fontSize:8, fontStyle: 'bold', halign: 'center', lineWidth: 0 },
+    theme: 'plain',
+    styles: { font: 'helvetica', fontSize: baseFontSize, cellPadding: 1.5, textColor: textDark as [number, number, number], lineWidth: 0, halign: 'center', valign: 'middle', fillColor: false },
+    headStyles: { fillColor: primaryRed as [number, number, number], textColor: [255, 255, 255], fontSize: baseFontSize, fontStyle: 'bold', halign: 'center', lineWidth: 0 },
     columnStyles: { 0: { cellWidth: 10 }, 1: { cellWidth: 30, minCellHeight: 18 }, 2: { halign: 'left', cellWidth: 'auto', cellPadding: { top: 1.5, right: 6, bottom: 1.5, left: 2 } }, 3: { cellWidth: 12 }, 4: { cellWidth: 25 }, 5: { cellWidth: 25 } },
     didParseCell: (data) => {
       if (data.section === 'body' && data.column.index === 2) {
@@ -312,20 +335,19 @@ export const generateQuotePDF = async ({ quote, items, advisor, customDescriptio
           const padRight = typeof pad === 'number' ? pad : (pad?.right ?? 6);
           const cellContentWidth = descColWidth - padLeft - padRight;
 
-          const textHeight = drawFormattedText(doc, item.name, 0, 0, cellContentWidth, 3.8, 7.5, undefined, true);
-          const requiredHeight = Math.max(0, textHeight - 3.8) + padTop + 2.5 + padBottom + 0.5;
+          const textHeight = drawFormattedText(doc, item.name, 0, 0, cellContentWidth, 3.6, baseFontSize, undefined, true);
+          const requiredHeight = Math.max(0, textHeight - 3.6) + padTop + 2.5 + padBottom + 0.5;
           data.cell.styles.minCellHeight = requiredHeight;
-          // Vaciar el texto desde didParseCell para que autoTable no calcule altura extra con fontSize 9
+          // Vaciar el texto desde didParseCell para que autoTable no calcule altura extra
           data.cell.text = [];
         }
       }
     },
     willDrawCell: (data) => {
-      // Evitar que autotable dibuje el texto con los asteriscos, así no tenemos que taparlo con fondo blanco
       if (data.section === 'body' && data.column.index === 2) {
         const item = tableData[data.row.index];
         if (item?.name && item.name.includes('**')) {
-          data.cell.text = []; // Limpiamos el texto para que autotable no lo dibuje
+          data.cell.text = [];
         }
       }
     },
@@ -380,8 +402,16 @@ export const generateQuotePDF = async ({ quote, items, advisor, customDescriptio
           
           doc.setTextColor(textDark[0], textDark[1], textDark[2]);
           const cellContentWidth = data.cell.width - padLeft - padRight;
-          drawFormattedText(doc, item.name, data.cell.x + padLeft, data.cell.y + padTop + 2.5, cellContentWidth, 3.8, 7.5);
+          drawFormattedText(doc, item.name, data.cell.x + padLeft, data.cell.y + padTop + 2.5, cellContentWidth, 3.6, baseFontSize);
         }
+      }
+
+      // Línea divisoria horizontal sutil al final de cada fila (como en la foto de referencia)
+      if (data.section === 'body' && data.column.index === 5) {
+        const rowBottomY = data.cell.y + data.cell.height;
+        doc.setDrawColor(226, 232, 240);
+        doc.setLineWidth(0.2);
+        doc.line(marginX, rowBottomY, pageWidth - marginX, rowBottomY);
       }
     },
     didDrawPage: (data) => {
@@ -389,7 +419,7 @@ export const generateQuotePDF = async ({ quote, items, advisor, customDescriptio
     }
   });
 
-  // 6. Totals
+  // 6. Totals (sin cuadricula y con interlineado reducido, con línea roja inferior como en la foto)
   const subtotal = quote.subtotal || 0;
   const discountPercentage = quote.discount_percentage || 0;
   const discountAmount = (subtotal * discountPercentage) / 100;
@@ -400,37 +430,43 @@ export const generateQuotePDF = async ({ quote, items, advisor, customDescriptio
   const manualTableX = col4X; 
 
   const totalsBody: any[] = [
-    ['SUBTOTAL', `$ ${formatCurrency(subtotal)}`]
+    ['Subtotal', `$ ${formatCurrency(subtotal)}`]
   ];
 
   if (discountPercentage > 0) {
-    totalsBody.push(['DESCUENTO', `-$ ${formatCurrency(discountAmount)}`]);
+    totalsBody.push(['Descuento', `-$ ${formatCurrency(discountAmount)}`]);
   }
 
   totalsBody.push(['IVA 19 %', `$ ${formatCurrency(iva)}`]);
   totalsBody.push(['TOTAL', `$ ${formatCurrency(total)}`]);
 
   autoTable(doc, {
-    startY: lastTable.finalY,
-    margin: { bottom: 30, left: manualTableX, right: 20 },
+    startY: lastTable.finalY + 1.5,
+    margin: { bottom: 26, left: manualTableX, right: marginX },
     tableWidth: col4W + col5W,
     body: totalsBody,
-    theme: 'grid',
-    styles: { fontSize: 9, cellPadding: 1.5, lineColor: [0, 0, 0], lineWidth: 0.1, textColor: textDark as [number, number, number], halign: 'center', valign: 'middle', fillColor: false },
-    columnStyles: { 0: { fontStyle: 'bold', cellWidth: col4W }, 1: { cellWidth: col5W } }
+    theme: 'plain',
+    styles: { font: 'helvetica', fontSize: baseFontSize, cellPadding: { top: 0.6, bottom: 0.6, left: 1, right: 1 }, lineWidth: 0, textColor: textDark as [number, number, number], halign: 'center', valign: 'middle', fillColor: false },
+    columnStyles: { 0: { fontStyle: 'bold', halign: 'right', cellWidth: col4W }, 1: { halign: 'center', cellWidth: col5W } }
   });
 
-  const totalsFinalY = (doc as any).lastAutoTable.finalY;
+  const totalsFinalY = (doc as any).lastAutoTable.finalY + 1;
+  doc.setDrawColor(primaryRed[0], primaryRed[1], primaryRed[2]);
+  doc.setLineWidth(0.4);
+  doc.line(manualTableX, totalsFinalY, manualTableX + col4W + col5W, totalsFinalY);
 
   // 7. Commercial Agreements & Advisor
-  let currentY = totalsFinalY + 15;
-  if (currentY + 40 > pageHeight - 30) {
+  const maxContentY = pageHeight - 25;
+  const newPageStartY = newPageTopY;
+  const agreementLineHeight = 3.3;
+  let currentY = totalsFinalY + 7;
+  if (currentY + 10 > maxContentY) {
     doc.addPage();
     addPageDecorations(doc);
-    currentY = 65;
+    currentY = newPageStartY;
   }
 
-  doc.setFontSize(7.5);
+  doc.setFontSize(baseFontSize);
   doc.setTextColor(textDark[0], textDark[1], textDark[2]);
   
   doc.saveGraphicsState();
@@ -448,7 +484,7 @@ export const generateQuotePDF = async ({ quote, items, advisor, customDescriptio
 
       // Draw "NOTA:" in bold
       doc.setFont('helvetica', 'bold');
-      doc.text('NOTA: ', 20, currentY);
+      doc.text('NOTA: ', marginX, currentY);
       const offset = doc.getTextWidth('NOTA: ');
       
       // Calculate padding spaces for the normal text
@@ -456,83 +492,116 @@ export const generateQuotePDF = async ({ quote, items, advisor, customDescriptio
       let spacePad = "";
       while (doc.getTextWidth(spacePad) < offset) { spacePad += " "; }
 
-      const splitNote = doc.splitTextToSize(spacePad + noteText, pageWidth - 40);
-      doc.text(splitNote, 20, currentY);
-      currentY += (splitNote.length * 4) + 5;
+      const splitNote = doc.splitTextToSize(spacePad + noteText, contentWidth);
+      doc.text(splitNote, marginX, currentY);
+      currentY += (splitNote.length * agreementLineHeight) + 4;
 
       // Restore for Agreements
       doc.restoreGraphicsState();
-      doc.setFontSize(9);
+      doc.setFontSize(baseFontSize);
 
       const categories = [ { id: 'venta', label: 'VENTA' }, { id: 'alquiler', label: 'ALQUILER' }, { id: 'mantenimiento', label: 'MANTENIMIENTO' } ];
       categories.forEach(cat => {
         const data = parsed[cat.id];
         if (data && data.enabled && data.text) {
           hasContent = true;
-          if (currentY + 25 > pageHeight - 30) {
+          if (currentY + 8 > maxContentY) {
             doc.addPage();
             addPageDecorations(doc);
-            currentY = 65;
+            currentY = newPageStartY;
           }
           doc.setFont('helvetica', 'bold');
-          doc.setFontSize(10);
+          doc.setFontSize(baseFontSize);
           doc.setTextColor(primaryRed[0], primaryRed[1], primaryRed[2]);
           const displayLabel = cat.id === 'venta' ? 'SUMINISTRO' : cat.label;
-          doc.text(`ACUERDOS COMERCIALES DE ${displayLabel}:`, 20, currentY);
-          currentY += 5;
+          doc.text(`ACUERDOS COMERCIALES DE ${displayLabel}:`, marginX, currentY);
+          currentY += 3.8;
           doc.setFont('helvetica', 'normal');
-          doc.setFontSize(9);
+          doc.setFontSize(baseFontSize);
           doc.setTextColor(textDark[0], textDark[1], textDark[2]);
+          const handleAgreementPageBreak = () => {
+            doc.addPage();
+            addPageDecorations(doc);
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(baseFontSize);
+            doc.setTextColor(textDark[0], textDark[1], textDark[2]);
+            return newPageStartY;
+          };
           if (data.text.includes('**')) {
-            currentY = drawFormattedText(doc, data.text.trim(), 20, currentY, pageWidth - 40, 4.5, 9);
-            currentY += 4;
+            currentY = drawFormattedText(
+              doc,
+              data.text.trim(),
+              marginX,
+              currentY,
+              contentWidth,
+              agreementLineHeight,
+              baseFontSize,
+              maxContentY,
+              false,
+              undefined,
+              undefined,
+              handleAgreementPageBreak
+            );
+            currentY += 2.5;
           } else {
-            const split = doc.splitTextToSize(data.text.trim(), pageWidth - 40);
-            doc.text(split, 20, currentY);
-            currentY += (split.length * 4.5) + 8;
+            const split: string[] = doc.splitTextToSize(data.text.trim(), contentWidth);
+            split.forEach((line: string) => {
+              if (currentY > maxContentY) {
+                currentY = handleAgreementPageBreak();
+              }
+              doc.text(line, marginX, currentY);
+              currentY += agreementLineHeight;
+            });
+            currentY += 2.5;
           }
         }
       });
       if (!hasContent) {
-        doc.text("Sin condiciones comerciales adicionales.", 20, currentY);
-        currentY += 10;
+        doc.text("Sin condiciones comerciales adicionales.", marginX, currentY);
+        currentY += 6;
       }
     } else {
       // Plain text - treat as Nota disclaimer
       doc.setFont('helvetica', 'bold');
-      doc.text('NOTA: ', 20, currentY);
+      doc.text('NOTA: ', marginX, currentY);
       const offset = doc.getTextWidth('NOTA: ');
       
       doc.setFont('helvetica', 'normal');
       let spacePad = "";
       while (doc.getTextWidth(spacePad) < offset) { spacePad += " "; }
       
-      const splitNote = doc.splitTextToSize(spacePad + (observations.trim() || "Sin condiciones comerciales adicionales."), pageWidth - 40);
-      doc.text(splitNote, 20, currentY);
-      currentY += (splitNote.length * 5) + 10;
+      const splitNote = doc.splitTextToSize(spacePad + (observations.trim() || "Sin condiciones comerciales adicionales."), contentWidth);
+      doc.text(splitNote, marginX, currentY);
+      currentY += (splitNote.length * agreementLineHeight) + 6;
       doc.restoreGraphicsState();
     }
   } catch (e) {
     // Error parsing - treat as Nota disclaimer
-    doc.setFontSize(7.5);
+    doc.setFontSize(baseFontSize);
     doc.setFont('helvetica', 'bold');
-    doc.text('NOTA: ', 20, currentY);
+    doc.text('NOTA: ', marginX, currentY);
     const offset = doc.getTextWidth('NOTA: ');
     
     doc.setFont('helvetica', 'normal');
     let spacePad = "";
     while (doc.getTextWidth(spacePad) < offset) { spacePad += " "; }
     
-    const splitNote = doc.splitTextToSize(spacePad + (observations.trim() || "Sin condiciones comerciales adicionales."), pageWidth - 40);
-    doc.text(splitNote, 20, currentY);
-    currentY += (splitNote.length * 5) + 10;
+    const splitNote = doc.splitTextToSize(spacePad + (observations.trim() || "Sin condiciones comerciales adicionales."), contentWidth);
+    doc.text(splitNote, marginX, currentY);
+    currentY += (splitNote.length * agreementLineHeight) + 6;
     doc.restoreGraphicsState();
   }
   // Vigencia de cotización
   if (quote.valid_until) {
-    doc.setFontSize(7.5);
+    if (currentY + 5 > maxContentY) {
+      doc.addPage();
+      addPageDecorations(doc);
+      currentY = newPageStartY;
+    }
+    doc.setFontSize(baseFontSize);
     doc.setFont('helvetica', 'bold');
-    doc.text('Vigencia de cotización: ', 20, currentY);
+    doc.setTextColor(textDark[0], textDark[1], textDark[2]);
+    doc.text('Vigencia de cotización: ', marginX, currentY);
     const vigenciaOffset = doc.getTextWidth('Vigencia de cotización: ');
     
     doc.setFont('helvetica', 'normal');
@@ -544,21 +613,21 @@ export const generateQuotePDF = async ({ quote, items, advisor, customDescriptio
       }
     } catch(e) {}
     
-    doc.text(formattedDate, 20 + vigenciaOffset, currentY);
-    currentY += 10;
+    doc.text(formattedDate, marginX + vigenciaOffset, currentY);
+    currentY += 6;
   }
 
-  // Firma: siempre 3 renglones (~15mm) debajo del último texto
+  // Firma: debajo del último texto
   const footerLineY = pageHeight - 20;  // Línea roja del footer
-  const signatureHeight = 10;           // Altura del bloque firma (nombre + cargo)
-  const signatureGap = 10;              //2 renglones de separación
+  const signatureHeight = 8;            // Altura del bloque firma (nombre + cargo)
+  const signatureGap = 8;               // Separación antes de la firma
   const availableSpace = footerLineY - currentY;
 
   if (availableSpace < signatureHeight + signatureGap) {
     // No cabe en esta página → saltar
     doc.addPage();
     addPageDecorations(doc);
-    currentY = 65;
+    currentY = newPageStartY;
   } else {
     currentY = currentY + signatureGap;
   }
@@ -567,10 +636,15 @@ export const generateQuotePDF = async ({ quote, items, advisor, customDescriptio
     ? 'Ejecutivo de cuenta' 
     : advisor.role;
 
+  doc.setFontSize(baseFontSize);
   doc.setFont('helvetica', 'bold');
-  doc.text(advisor?.full_name || 'Ejecutivo de cuenta', 20, currentY);
+  doc.text(advisor?.full_name || 'Ejecutivo de cuenta', marginX, currentY);
   doc.setFont('helvetica', 'normal');
-  doc.text(displayRole, 20, currentY + 4);
+  doc.text(displayRole, marginX, currentY + 3.5);
 
-  doc.save(`Cotización_Mundolar_${quote.quote_number || quote.id}.pdf`);
+  const rawQuoteNumber = String(quote.quote_number || formatQuoteId(quote.id));
+  const cleanQuoteNumber = rawQuoteNumber.replace(/^26[-_]?/, '');
+  const clientFileName = (empresa || persona || 'Cliente').replace(/[\\/:*?"<>|]/g, '').trim();
+
+  doc.save(`Cotización_Mundolar_${cleanQuoteNumber}_${clientFileName}.pdf`);
 };

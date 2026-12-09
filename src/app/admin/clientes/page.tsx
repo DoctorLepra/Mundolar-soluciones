@@ -3941,6 +3941,7 @@ const AdminClientsPageContent = () => {
                             <option value="Tiktok">Tiktok</option>
                             <option value="X">X (Twitter)</option>
                             <option value="LinkedIn">LinkedIn</option>
+                            <option value="Google">Google</option>
                           </select>
                         ) : formData.source_type === "Gestion marketing" ? (
                           <select
@@ -4275,6 +4276,7 @@ const AdminClientsPageContent = () => {
                             <option value="Tiktok">Tiktok</option>
                             <option value="X">X (Twitter)</option>
                             <option value="LinkedIn">LinkedIn</option>
+                            <option value="Google">Google</option>
                           </select>
                         ) : formData.source_type === "Gestion marketing" ? (
                           <select

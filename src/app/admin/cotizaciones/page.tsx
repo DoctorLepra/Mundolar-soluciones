@@ -35,13 +35,36 @@ interface Product {
   price_usd?: number | null;
   profit_percentage?: number | null;
   cost?: number | null;
-  image_urls: string | null;
+  image_urls: string | string[] | null;
   stock_quantity: number;
   product_type?: string;
   rental_price?: number | null;
   brands?: { name: string } | null;
   categories?: { name: string } | null;
 }
+
+const getFirstProductImage = (urls: unknown): string | null => {
+  if (!urls) return null;
+  let first = '';
+  if (Array.isArray(urls)) {
+    first = typeof urls[0] === 'string' ? urls[0].trim() : '';
+  } else if (typeof urls === 'string') {
+    const trimmed = urls.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed) && typeof parsed[0] === 'string') {
+          first = parsed[0].trim();
+        }
+      } catch {
+        first = trimmed.split(',')[0]?.trim() || '';
+      }
+    } else {
+      first = trimmed.split(',')[0]?.trim() || '';
+    }
+  }
+  return first && (first.startsWith('http') || first.startsWith('/')) ? first : null;
+};
 
 interface UserProfile {
   id: string;
@@ -1405,14 +1428,17 @@ function AdminQuotesPageContent() {
                     <div className="pt-2">
                       <h4 className="text-xs font-bold text-slate-400 uppercase tracking-relaxed mb-4 font-display">Productos Cotizados</h4>
                       <div className="space-y-4">
-                        {selectedQuoteItems.map((item, idx) => (
+                        {selectedQuoteItems.map((item, idx) => {
+                          const itemImgUrl = getFirstProductImage(item.products?.image_urls);
+                          return (
                           <div key={idx} className="flex gap-3 items-center">
-                            <div className="size-11 bg-slate-100 rounded-lg flex items-center justify-center text-slate-400 relative overflow-hidden group">
-                              {item.products?.image_urls?.split(',')[0]?.trim() && (item.products.image_urls.split(',')[0].trim().startsWith('http') || item.products.image_urls.split(',')[0].trim().startsWith('/')) ? (
+                            <div className="size-11 bg-slate-100 rounded-lg flex items-center justify-center text-slate-400 relative overflow-hidden flex-shrink-0 group">
+                              {itemImgUrl ? (
                                 <Image 
-                                  src={item.products.image_urls.split(',')[0].trim()} 
-                                  alt={item.products.name} 
+                                  src={itemImgUrl} 
+                                  alt={item.products?.name || 'Producto'} 
                                   fill 
+                                  sizes="44px"
                                   className="object-cover" 
                                 />
                               ) : (
@@ -1438,7 +1464,8 @@ function AdminQuotesPageContent() {
                               </p>
                             </div>
                           </div>
-                        ))}
+                          );
+                        })}
                         
                         <div className="pt-6 border-t border-slate-100 space-y-2">
                           <div className="flex justify-between text-sm text-slate-500 font-display">
@@ -2199,6 +2226,7 @@ function AdminQuotesPageContent() {
                 ) : (
                   filteredModalProducts.map((product) => {
                     const isOutOfStock = product.stock_quantity <= 0;
+                    const productImgUrl = getFirstProductImage(product.image_urls);
                     return (
                       <div
                         key={product.id}
@@ -2214,7 +2242,20 @@ function AdminQuotesPageContent() {
                             : 'border-white bg-white shadow-sm hover:shadow-md hover:border-primary/20 cursor-pointer active:scale-[0.99]'
                         }`}
                       >
-                        <div className="flex-1">
+                        <div className="size-12 rounded-lg bg-slate-100 flex items-center justify-center flex-shrink-0 border border-slate-200 overflow-hidden relative text-slate-400">
+                          {productImgUrl ? (
+                            <Image
+                              src={productImgUrl}
+                              alt={product.name}
+                              fill
+                              sizes="48px"
+                              className="object-cover"
+                            />
+                          ) : (
+                            <span className="material-symbols-outlined">inventory_2</span>
+                          )}
+                        </div>
+                        <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2">
                             <p className="font-bold text-slate-900 font-display group-hover:text-primary transition-colors">
                               {product.name}

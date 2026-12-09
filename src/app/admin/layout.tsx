@@ -14,7 +14,7 @@ export default function AdminLayout({
   return (
     <div className="flex h-screen bg-slate-50 overflow-hidden">
       {/* Mobile Toggle Button */}
-      <div className="lg:hidden fixed top-4 right-4 z-[60]">
+      <div className="lg:hidden fixed top-4 right-4 z-40">
         <button 
           onClick={() => setIsSidebarOpen(!isSidebarOpen)}
           className="p-3 bg-primary text-white rounded-full shadow-lg shadow-primary/20 hover:scale-105 active:scale-95 transition-all"

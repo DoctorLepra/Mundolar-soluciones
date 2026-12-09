@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef, Suspense } from 'react';
+import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
 import Image from 'next/image';
 import { usePageTitle } from '@/hooks/usePageTitle';
 import RoleGuard from '@/components/admin/RoleGuard';
@@ -30,6 +30,7 @@ interface Product {
   id: string;
   name: string;
   sku: string;
+  description?: string | null;
   price: number;
   price_usd?: number | null;
   profit_percentage?: number | null;
@@ -38,6 +39,8 @@ interface Product {
   stock_quantity: number;
   product_type?: string;
   rental_price?: number | null;
+  brands?: { name: string } | null;
+  categories?: { name: string } | null;
 }
 
 interface UserProfile {
@@ -356,16 +359,13 @@ function AdminQuotesPageContent() {
     }
   };
 
-  const fetchProducts = async (search: string = '', type: string = productTypeFilter) => {
+  const fetchProducts = async () => {
     try {
-      let query = supabase.from('products').select('*').eq('status', 'Activo');
-      if (search) {
-        query = query.or(`name.ilike.%${search}%,sku.ilike.%${search}%`);
-      }
-      if (type !== 'all') {
-        query = query.eq('product_type', type);
-      }
-      const { data, error } = await query.limit(20);
+      const { data, error } = await supabase
+        .from('products')
+        .select('*, brands(name), categories(name)')
+        .eq('status', 'Activo')
+        .order('created_at', { ascending: false });
       if (error) throw error;
       setProducts(data || []);
     } catch (error: any) {
@@ -375,9 +375,31 @@ function AdminQuotesPageContent() {
 
   useEffect(() => {
     if (isProductSearchModalOpen) {
-      fetchProducts(productSearchTerm, productTypeFilter);
+      fetchProducts();
     }
-  }, [productTypeFilter, isProductSearchModalOpen]);
+  }, [isProductSearchModalOpen]);
+
+  const filteredModalProducts = useMemo(() => {
+    const searchTermLower = productSearchTerm.toLowerCase();
+    return products.filter(product => {
+      const productCategory = product.categories?.name?.toLowerCase() || '';
+      const productBrand = product.brands?.name?.toLowerCase() || '';
+
+      const matchesSearch =
+        searchTermLower === '' ||
+        product.name.toLowerCase().includes(searchTermLower) ||
+        (product.sku && product.sku.toLowerCase().includes(searchTermLower)) ||
+        (product.description && product.description.toLowerCase().includes(searchTermLower)) ||
+        productBrand.includes(searchTermLower) ||
+        productCategory.includes(searchTermLower) ||
+        (product.price ?? '').toString().includes(searchTermLower) ||
+        (product.stock_quantity ?? '').toString().includes(searchTermLower);
+
+      const matchesType = productTypeFilter === 'all' || product.product_type === productTypeFilter;
+
+      return matchesSearch && matchesType;
+    });
+  }, [products, productSearchTerm, productTypeFilter]);
 
   // Handle client selection from modal
   // Auto-selección de cliente por documento/NIT en Cotizaciones
@@ -2147,12 +2169,9 @@ function AdminQuotesPageContent() {
               <div className="relative flex-1">
                 <input
                   type="text"
-                  placeholder="Buscar productos por nombre o SKU..."
+                  placeholder="Buscar por nombre, SKU, descripción, marca o categoría..."
                   value={productSearchTerm}
-                  onChange={(e) => {
-                    setProductSearchTerm(e.target.value);
-                    fetchProducts(e.target.value);
-                  }}
+                  onChange={(e) => setProductSearchTerm(e.target.value)}
                   className="w-full pl-12 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-primary outline-none font-display shadow-inner"
                   autoFocus
                 />
@@ -2173,12 +2192,12 @@ function AdminQuotesPageContent() {
             </div>
             <div className="flex-1 overflow-y-auto p-6 custom-scrollbar bg-slate-50/30">
               <div className="grid grid-cols-1 gap-3">
-                {products.length === 0 ? (
+                {filteredModalProducts.length === 0 ? (
                   <div className="py-12 text-center text-slate-400 font-display">
                     No se encontraron productos disponibles
                   </div>
                 ) : (
-                  products.map((product) => {
+                  filteredModalProducts.map((product) => {
                     const isOutOfStock = product.stock_quantity <= 0;
                     return (
                       <div

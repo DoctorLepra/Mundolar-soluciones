@@ -112,6 +112,7 @@ const CLIENT_SECTORS = [
   "Petroleras",
   "Minerìa",
   "Manufactura",
+  "Ferretería",
 ];
 
 const AdminClientsPageContent = () => {
